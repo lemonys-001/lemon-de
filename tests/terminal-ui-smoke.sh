@@ -8,6 +8,40 @@ export XDG_CACHE_HOME="$tmp/cache"
 init_path=$(XDG_CONFIG_HOME="$tmp/initial-config" "$binary" --init-config | sed 's/^LDE config ready: //')
 grep -qx 'check_updates = true' "$init_path"
 
+# Exercise the real detached scheduling/cache path with a deterministic fake GitHub response.
+mkdir -p "$tmp/fake-bin"
+cat > "$tmp/fake-bin/curl" <<'MOCK_CURL'
+#!/bin/sh
+printf 'check\n' >> "$LEMON_TEST_CURL_COUNT"
+printf '{"tag_name":"v99.0.0"}\n'
+MOCK_CURL
+chmod +x "$tmp/fake-bin/curl"
+export LEMON_TEST_CURL_COUNT="$tmp/curl-count"
+printf '0\n' | env XDG_CONFIG_HOME="$(dirname "$(dirname "$init_path")")" \
+  XDG_CACHE_HOME="$tmp/update-cache" PATH="$tmp/fake-bin:$PATH" "$binary" --menu >/dev/null
+for attempt in {1..50}; do
+  if grep -qx 'latest=v99.0.0' "$tmp/update-cache/lde/update-check" 2>/dev/null; then break; fi
+  sleep 0.1
+done
+grep -qx 'latest=v99.0.0' "$tmp/update-cache/lde/update-check"
+grep -qx 'failed=false' "$tmp/update-cache/lde/update-check"
+for attempt in {1..50}; do
+  [[ ! -e "$tmp/update-cache/lde/update-check.lock" ]] && break
+  sleep 0.1
+done
+[[ ! -e "$tmp/update-cache/lde/update-check.lock" ]]
+# The fresh cache prevents repeated requests; disabling the preference prevents a new request.
+printf '0\n' | env XDG_CONFIG_HOME="$(dirname "$(dirname "$init_path")")" \
+  XDG_CACHE_HOME="$tmp/update-cache" PATH="$tmp/fake-bin:$PATH" "$binary" --menu >/dev/null
+[[ $(wc -l < "$LEMON_TEST_CURL_COUNT") -eq 1 ]]
+mkdir -p "$tmp/disabled-config/lde"
+sed 's/^check_updates = true$/check_updates = false/' "$init_path" > "$tmp/disabled-config/lde/config"
+printf '0\n' | env XDG_CONFIG_HOME="$tmp/disabled-config" XDG_CACHE_HOME="$tmp/disabled-cache" \
+  PATH="$tmp/fake-bin:$PATH" "$binary" --menu >/dev/null
+[[ ! -e "$tmp/disabled-cache/lde/update-check" ]]
+[[ $(wc -l < "$LEMON_TEST_CURL_COUNT") -eq 1 ]]
+export XDG_CACHE_HOME="$tmp/update-cache"
+
 printf '13\n1\nxterm -fa mono\n6\nbottom\n9\n#abcdef\n11\ntrue\n0\n' |
   XDG_CONFIG_HOME="$tmp/config" "$binary" --settings >/dev/null
 config="$tmp/config/lde/config"
